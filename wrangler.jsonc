@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Static-only Worker: serves the Angular production build from ./dist
+  // (angular.json sets outputPath base "./dist" with browser ".", so
+  // dist/index.html is the entry point). No Worker script / bindings needed.
+  "name": "gaming-subway-surfer",
+  "compatibility_date": "2025-09-01",
+  "assets": {
+    "directory": "./dist",
+    // Unknown paths fall back to index.html (single-page app).
+    "not_found_handling": "single-page-application"
+  },
+  "observability": {
+    "enabled": true
+  }
+}

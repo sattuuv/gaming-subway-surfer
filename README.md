@@ -1,20 +1,53 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# Foodie Runner 🍔
 
-# Run and deploy your AI Studio app
+A fun, fast-paced endless runner in the style of Subway Surfers, with a
+food-themed twist. Dodge obstacles, collect tasty treats, and keep the
+hunger meter alive to chase the high score. Built with Angular (signals,
+zoneless change detection) and Tailwind CSS.
 
-This contains everything you need to run your app locally.
+## Controls
 
-View your app in AI Studio: https://ai.studio/apps/drive/1FIAQAQQ2E0JdViLEV13XKRVSvogcyRkU
+| Action     | Keyboard  | Touch / mobile                  |
+| ---------- | --------- | ------------------------------- |
+| Move left  | `A` / `←` | Swipe left, or ◀ button         |
+| Move right | `D` / `→` | Swipe right, or ▶ button        |
+| Jump       | `W` / `↑` / `Space` | Swipe up, or ▲ button |
+| Slide      | `S` / `↓` | Swipe down, or ▼ button        |
+| Start      | `Enter` / `Space` | Tap **Play Game**       |
 
-## Run Locally
+Swipe anywhere on the game area; on-screen buttons are always available
+while playing and also work with a mouse.
 
-**Prerequisites:**  Node.js
+## Run locally
 
+**Prerequisites:** Node.js
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+```bash
+npm install
+npm run dev        # ng serve, http://localhost:3000
+```
+
+No API key or `.env` file is needed — the game is fully client-side.
+
+## Deploy (Cloudflare Workers, static assets)
+
+`wrangler.jsonc` is a static-only config: it serves the Angular production
+build from `./dist` (`dist/index.html` is the entry point) with
+single-page-app fallback for unknown paths. There is no Worker script,
+database, or secret to configure.
+
+```bash
+npm install
+npx wrangler login   # once
+npm run deploy       # npm run build && wrangler deploy
+```
+
+To preview the exact deploy output locally first:
+
+```bash
+npm run preview:wrangler   # build + wrangler dev
+```
+
+After the first deploy, attach a custom domain (e.g. a
+`*.karyonailabs.org` subdomain) in the Cloudflare dashboard under
+Workers → `gaming-subway-surfer` → Settings → Domains & Routes.
