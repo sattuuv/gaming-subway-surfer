@@ -1,11 +1,20 @@
-// FIX: Removed HostListener from imports as it's replaced by the host property in @Component.
-import { Component, ChangeDetectionStrategy, signal, WritableSignal, OnInit, OnDestroy, computed } from '@angular/core';
+import { Component, ChangeDetectionStrategy, signal, WritableSignal, OnDestroy, computed } from '@angular/core';
 import { CommonModule } from '@angular/common';
-// FIX: Added ObstacleType to the import list to resolve the type error.
 import { GameConfig, Obstacle, Collectible, ObstacleType } from './models';
 
 type GameState = 'menu' | 'playing' | 'gameOver';
 type PlayerVerticalState = 'running' | 'jumping' | 'sliding';
+
+/** Minimum swipe distance (px) before a touch gesture counts as a move. */
+const SWIPE_THRESHOLD_PX = 24;
+
+function readHighScore(): number {
+  try {
+    return Number(localStorage.getItem('foodieRunnerHighScore') || '0') || 0;
+  } catch {
+    return 0;
+  }
+}
 
 @Component({
   selector: 'app-root',
@@ -13,12 +22,11 @@ type PlayerVerticalState = 'running' | 'jumping' | 'sliding';
   changeDetection: ChangeDetectionStrategy.OnPush,
   standalone: true,
   imports: [CommonModule],
-  // FIX: Replaced @HostListener decorator with the `host` property for better practice.
   host: {
     '(window:keydown)': 'handleKeydown($event)',
   },
 })
-export class AppComponent implements OnInit, OnDestroy {
+export class AppComponent implements OnDestroy {
   // Game Configuration
   config: GameConfig = {
     LANE_WIDTH: 100,
@@ -40,26 +48,32 @@ export class AppComponent implements OnInit, OnDestroy {
   // Game State Signals
   gameState: WritableSignal<GameState> = signal('menu');
   score = signal(0);
-  highScore = signal(Number(localStorage.getItem('foodieRunnerHighScore') || '0'));
+  highScore = signal(readHighScore());
   gameSpeed = signal(this.config.GAME_SPEED_START);
   hunger = signal(this.config.HUNGER_START);
   isInvincible = signal(false);
-  
+
   // Player State Signals
   playerLane = signal(1); // 0: left, 1: center, 2: right
   playerVertical = signal<PlayerVerticalState>('running');
-  
+
   // Game Object Signals
   obstacles: WritableSignal<Obstacle[]> = signal([]);
   collectibles: WritableSignal<Collectible[]> = signal([]);
 
-  private gameLoopId: any = null;
+  private gameLoopId: ReturnType<typeof setInterval> | null = null;
+  private verticalTimerId: ReturnType<typeof setTimeout> | null = null;
+  private invincibleTimerId: ReturnType<typeof setTimeout> | null = null;
   private nextObjectId = 0;
-  
+
+  // Touch gesture tracking (start point of the current swipe)
+  private touchStartX: number | null = null;
+  private touchStartY: number | null = null;
+
   // Computed signals for dynamic styling
   playerXPos = computed(() => (this.playerLane() - 1) * this.config.LANE_WIDTH);
   playerYPos = computed(() => {
-    switch(this.playerVertical()) {
+    switch (this.playerVertical()) {
       case 'jumping': return this.config.JUMP_HEIGHT;
       case 'sliding': return this.config.SLIDE_Y_OFFSET;
       default: return this.config.PLAYER_START_Y;
@@ -80,6 +94,7 @@ export class AppComponent implements OnInit, OnDestroy {
   // --- Game Lifecycle Methods ---
 
   startGame(): void {
+    this.stopLoop();
     this.resetGame();
     this.gameState.set('playing');
     this.gameLoopId = setInterval(() => this.gameLoop(), 1000 / 60); // 60 FPS
@@ -87,15 +102,37 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private gameOver(): void {
     this.gameState.set('gameOver');
-    clearInterval(this.gameLoopId);
-    this.gameLoopId = null;
+    this.stopLoop();
     if (this.score() > this.highScore()) {
       this.highScore.set(this.score());
-      localStorage.setItem('foodieRunnerHighScore', this.score().toString());
+      try {
+        localStorage.setItem('foodieRunnerHighScore', this.score().toString());
+      } catch {
+        // Storage unavailable (private mode etc.) — high score just won't persist.
+      }
+    }
+  }
+
+  private stopLoop(): void {
+    if (this.gameLoopId !== null) {
+      clearInterval(this.gameLoopId);
+      this.gameLoopId = null;
+    }
+  }
+
+  private clearTimers(): void {
+    if (this.verticalTimerId !== null) {
+      clearTimeout(this.verticalTimerId);
+      this.verticalTimerId = null;
+    }
+    if (this.invincibleTimerId !== null) {
+      clearTimeout(this.invincibleTimerId);
+      this.invincibleTimerId = null;
     }
   }
 
   private resetGame(): void {
+    this.clearTimers();
     this.score.set(0);
     this.playerLane.set(1);
     this.playerVertical.set('running');
@@ -105,8 +142,10 @@ export class AppComponent implements OnInit, OnDestroy {
     this.hunger.set(this.config.HUNGER_START);
     this.isInvincible.set(false);
     this.nextObjectId = 0;
+    this.touchStartX = null;
+    this.touchStartY = null;
   }
-  
+
   // --- Game Loop ---
 
   private gameLoop(): void {
@@ -117,7 +156,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.generateObjects();
     this.gameSpeed.update(s => s + this.config.GAME_SPEED_INCREMENT);
   }
-  
+
   private updateHunger(): void {
     if (this.gameState() !== 'playing') return;
     this.hunger.update(h => Math.max(0, h - this.config.HUNGER_DECAY_RATE));
@@ -125,13 +164,13 @@ export class AppComponent implements OnInit, OnDestroy {
       this.gameOver();
     }
   }
-  
+
   private updatePositions(): void {
     const speed = this.gameSpeed();
     this.obstacles.update(obs => obs.map(o => ({ ...o, position: { ...o.position, z: o.position.z - speed } })));
     this.collectibles.update(cols => cols.map(c => ({ ...c, position: { ...c.position, z: c.position.z - speed } })));
   }
-  
+
   private handleCollisions(): void {
     const pLane = this.playerLane();
     const pVertical = this.playerVertical();
@@ -153,33 +192,37 @@ export class AppComponent implements OnInit, OnDestroy {
         this.triggerStumble();
       }
     }
-    
+
     // Collectible collision
     this.collectibles.update(cols => {
-        const collectedIds = new Set<number>();
-        for (const collectible of cols) {
-            if (collectible.lane === pLane && Math.abs(collectible.position.z - this.config.PLAYER_Z_POS) < 40) {
-                this.score.update(s => s + collectible.value);
-                this.hunger.update(h => Math.min(this.config.HUNGER_START, h + collectible.value));
-                collectedIds.add(collectible.id);
-            }
+      const collectedIds = new Set<number>();
+      for (const collectible of cols) {
+        if (collectible.lane === pLane && Math.abs(collectible.position.z - this.config.PLAYER_Z_POS) < 40) {
+          this.score.update(s => s + collectible.value);
+          this.hunger.update(h => Math.min(this.config.HUNGER_START, h + collectible.value));
+          collectedIds.add(collectible.id);
         }
-        return cols.filter(c => !collectedIds.has(c.id));
+      }
+      return cols.filter(c => !collectedIds.has(c.id));
     });
   }
-  
+
   private triggerStumble(): void {
     if (this.isInvincible()) return;
     this.hunger.update(h => Math.max(0, h - this.config.HUNGER_PENALTY_OBSTACLE));
     this.isInvincible.set(true);
-    setTimeout(() => this.isInvincible.set(false), 1500); // 1.5s invincibility
+    if (this.invincibleTimerId !== null) clearTimeout(this.invincibleTimerId);
+    this.invincibleTimerId = setTimeout(() => {
+      this.isInvincible.set(false);
+      this.invincibleTimerId = null;
+    }, 1500); // 1.5s invincibility
   }
 
   private cleanupObjects(): void {
     this.obstacles.update(obs => obs.filter(o => o.position.z > -50));
     this.collectibles.update(cols => cols.filter(c => c.position.z > -50));
   }
-  
+
   private generateObjects(): void {
     const lastZ = Math.max(
       this.obstacles().slice(-1)[0]?.position.z ?? 0,
@@ -230,54 +273,132 @@ export class AppComponent implements OnInit, OnDestroy {
     });
   }
 
-  // --- Player Controls ---
+  // --- Player Controls (shared by keyboard, swipe and on-screen buttons) ---
+
+  moveLeft(): void {
+    if (this.gameState() !== 'playing') return;
+    this.playerLane.update(l => Math.max(0, l - 1));
+  }
+
+  moveRight(): void {
+    if (this.gameState() !== 'playing') return;
+    this.playerLane.update(l => Math.min(this.config.LANE_COUNT - 1, l + 1));
+  }
+
+  jump(): void {
+    if (this.gameState() !== 'playing' || this.playerVertical() !== 'running') return;
+    this.playerVertical.set('jumping');
+    this.scheduleReturnToRunning(this.config.JUMP_DURATION);
+  }
+
+  slide(): void {
+    if (this.gameState() !== 'playing' || this.playerVertical() !== 'running') return;
+    this.playerVertical.set('sliding');
+    this.scheduleReturnToRunning(this.config.SLIDE_DURATION);
+  }
+
+  private scheduleReturnToRunning(durationMs: number): void {
+    if (this.verticalTimerId !== null) clearTimeout(this.verticalTimerId);
+    this.verticalTimerId = setTimeout(() => {
+      this.playerVertical.set('running');
+      this.verticalTimerId = null;
+    }, durationMs);
+  }
 
   handleKeydown(event: KeyboardEvent): void {
-    if (this.gameState() !== 'playing') return;
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
 
-    switch (event.key) {
+    if (this.gameState() !== 'playing') {
+      if (key === 'Enter' || key === ' ') {
+        event.preventDefault();
+        this.startGame();
+      }
+      return;
+    }
+
+    switch (key) {
       case 'ArrowLeft':
       case 'a':
-        this.playerLane.update(l => Math.max(0, l - 1));
+        event.preventDefault();
+        this.moveLeft();
         break;
       case 'ArrowRight':
       case 'd':
-        this.playerLane.update(l => Math.min(this.config.LANE_COUNT - 1, l + 1));
+        event.preventDefault();
+        this.moveRight();
         break;
       case 'ArrowUp':
       case 'w':
+      case ' ':
+        event.preventDefault();
         this.jump();
         break;
       case 'ArrowDown':
       case 's':
+        event.preventDefault();
         this.slide();
         break;
     }
   }
-  
-  private jump(): void {
-    if (this.playerVertical() === 'running') {
-      this.playerVertical.set('jumping');
-      setTimeout(() => this.playerVertical.set('running'), this.config.JUMP_DURATION);
+
+  // --- Touch Controls: swipe anywhere on the game area ---
+
+  onTouchStart(event: TouchEvent): void {
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    this.touchStartX = touch.clientX;
+    this.touchStartY = touch.clientY;
+  }
+
+  onTouchMove(event: TouchEvent): void {
+    // Stop pull-to-refresh / page scroll while playing. The container also
+    // sets `touch-action: none`, this covers browsers that still scroll.
+    if (this.gameState() === 'playing') {
+      event.preventDefault();
     }
   }
 
-  private slide(): void {
-    if (this.playerVertical() === 'running') {
-      this.playerVertical.set('sliding');
-      setTimeout(() => this.playerVertical.set('running'), this.config.SLIDE_DURATION);
+  onTouchEnd(event: TouchEvent): void {
+    const touch = event.changedTouches[0];
+    if (!touch || this.touchStartX === null || this.touchStartY === null) return;
+
+    const dx = touch.clientX - this.touchStartX;
+    const dy = touch.clientY - this.touchStartY;
+    this.touchStartX = null;
+    this.touchStartY = null;
+
+    if (this.gameState() !== 'playing') return;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE_THRESHOLD_PX) return; // tap, not a swipe
+
+    if (Math.abs(dx) > Math.abs(dy)) {
+      if (dx > 0) this.moveRight(); else this.moveLeft();
+    } else {
+      if (dy < 0) this.jump(); else this.slide();
     }
   }
-  
+
+  onTouchCancel(): void {
+    this.touchStartX = null;
+    this.touchStartY = null;
+  }
+
+  /** On-screen button press: act on touchstart for zero delay, swallow the
+   *  synthetic click so the move does not fire twice. Mouse clicks still work. */
+  onControlTouch(event: TouchEvent, action: 'left' | 'right' | 'jump' | 'slide'): void {
+    event.preventDefault();
+    event.stopPropagation();
+    switch (action) {
+      case 'left': this.moveLeft(); break;
+      case 'right': this.moveRight(); break;
+      case 'jump': this.jump(); break;
+      case 'slide': this.slide(); break;
+    }
+  }
+
   // --- Lifecycle Hooks ---
 
-  ngOnInit() {
-    // This is where you might set up touch controls if needed
-  }
-  
   ngOnDestroy() {
-    if (this.gameLoopId) {
-      clearInterval(this.gameLoopId);
-    }
+    this.stopLoop();
+    this.clearTimers();
   }
 }
