@@ -154,7 +154,9 @@ export class AppComponent implements OnDestroy {
     this.updateHunger();
     this.cleanupObjects();
     this.generateObjects();
-    this.gameSpeed.update(s => s + this.config.GAME_SPEED_INCREMENT);
+    // Cap below the 60-wide collision window: uncapped speed passed 60
+    // after ~174s and objects tunneled through the player between frames.
+    this.gameSpeed.update(s => Math.min(30, s + this.config.GAME_SPEED_INCREMENT));
   }
 
   private updateHunger(): void {
